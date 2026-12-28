@@ -26,6 +26,9 @@ export function manualSourceStatus(count: number): SourceStatus {
   return {
     source: "manual",
     enabled: true,
+    searched: true,
+    resultsFound: count,
+    usableResults: count,
     message: count > 0 ? `${count} manual comp${count === 1 ? "" : "s"} available` : "Manual comps available; none entered yet"
   };
 }

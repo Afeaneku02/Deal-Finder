@@ -1,9 +1,7 @@
-import type { ComparableListing, Confidence, DealInput, DealSearchInput, SourceSearchResult, SourceSelection, SourceStatus } from "@/lib/types";
-import { normalizeManualListings, manualSourceStatus } from "@/lib/sources/manualSource";
-import { ebaySourceStatus, searchEbaySource } from "@/lib/sources/ebaySource";
-import { demoRetailSourceStatus, retailSourceStatus, searchMockRetailSource } from "@/lib/sources/mockRetailSource";
-import { searchSerpApiShopping, serpApiSourceStatus } from "@/lib/sources/serpapiSource";
+import type { ComparableListing, Confidence, DealInput, DealSearchInput, SourceSearchResult, SourceSelection } from "@/lib/types";
 import { roundMoney } from "@/lib/dealMath";
+import { parseSpecs } from "@/lib/specMatcher";
+import { smartSearch } from "@/lib/search/smartSearch";
 
 export async function searchAllSources({
   deal,
@@ -20,80 +18,39 @@ export async function searchAllSources({
   searchAnyway?: boolean;
   limit?: number;
 }): Promise<SourceSearchResult> {
-  const selected = {
-    manual: sources?.manual !== false,
-    ebay: sources?.ebay !== false,
-    serpapi: sources?.serpapi !== false,
-    retail: sources?.retail !== false,
-    demo: sources?.demo === true
-  };
   const queryInfo = search ? buildDealSearchQuery(search) : buildSearchQuery(deal as DealInput);
-  const statuses: SourceStatus[] = [];
   const warnings: string[] = [];
-  const listings: ComparableListing[] = [];
 
   if (queryInfo.confidence === "LOW" && !searchAnyway) {
     warnings.push("Search query is weak. Add an exact model number, brand, or more specs before searching external sources.");
   }
 
-  if (selected.manual) {
-    const manual = normalizeManualListings(manualListings);
-    listings.push(...manual);
-    statuses.push(manualSourceStatus(manual.length));
-  } else {
-    statuses.push({ source: "manual", enabled: false, message: "Manual comps disabled for this search" });
-  }
-
-  const ebayStatus = ebaySourceStatus();
-  if (selected.ebay && ebayStatus.enabled && (queryInfo.confidence !== "LOW" || searchAnyway)) {
-    try {
-      const ebayListings = await searchEbaySource(queryInfo.query, search?.maxBudget ?? deal?.userBudget, limit);
-      listings.push(...ebayListings);
-      statuses.push({ ...ebayStatus, message: `${ebayListings.length} eBay comp${ebayListings.length === 1 ? "" : "s"} found` });
-    } catch (error) {
-      statuses.push({ source: "ebay", enabled: false, message: error instanceof Error ? error.message : "eBay search failed" });
-    }
-  } else if (!selected.ebay) {
-    statuses.push({ source: "ebay", enabled: false, message: "eBay source not selected" });
-  } else {
-    statuses.push(ebayStatus);
-  }
-
-  if (selected.serpapi && (queryInfo.confidence !== "LOW" || searchAnyway)) {
-    const serpResult = await searchSerpApiShopping(queryInfo.query, limit);
-    listings.push(...serpResult.listings);
-    statuses.push(serpResult.status);
-  } else if (!selected.serpapi) {
-    statuses.push({ source: "serpapi", enabled: false, message: "SerpAPI source not selected" });
-  } else {
-    statuses.push(await serpApiSourceStatus());
-  }
-
-  if (selected.retail) {
-    statuses.push(retailSourceStatus());
-  } else {
-    statuses.push({ source: "retail", enabled: false, message: "Retail source not selected" });
-  }
-
-  const demoStatus = demoRetailSourceStatus(selected.demo);
-  if (selected.demo && demoStatus.enabled && (queryInfo.confidence !== "LOW" || searchAnyway)) {
-    const retailListings = await searchMockRetailSource(queryInfo.query);
-    listings.push(...retailListings);
-    statuses.push({ ...demoStatus, message: `${retailListings.length} demo retail comp${retailListings.length === 1 ? "" : "s"} found` });
-  } else {
-    statuses.push(demoStatus);
-  }
+  const smartResult = await smartSearch({
+    search: search || dealToSearch(deal as DealInput),
+    query: queryInfo.query,
+    manualListings,
+    sources,
+    limit
+  });
 
   if (queryInfo.confidence === "LOW") {
     warnings.push("Only generic product context is available, so external comps may be weak or mismatched.");
   }
+  if (smartResult.mode === "DEEP") {
+    warnings.push("Deep Search uses more SerpAPI searches.");
+  }
+  warnings.push(...smartResult.quality.reasons);
 
   return {
-    listings: dedupeAndNormalize(listings),
-    sourceStatuses: statuses,
+    listings: dedupeAndNormalize(smartResult.listings),
+    sourceStatuses: smartResult.statuses,
     query: queryInfo.query,
-    queryConfidence: queryInfo.confidence,
-    warnings: [...new Set(warnings)]
+    queryConfidence: confidenceMin(queryInfo.confidence, smartResult.quality.level),
+    warnings: [...new Set(warnings)],
+    searchMode: smartResult.mode,
+    searchQuality: smartResult.quality,
+    estimatedCalls: smartResult.estimatedCalls,
+    callsUsed: smartResult.callsUsed
   };
 }
 
@@ -116,7 +73,7 @@ export function buildDealSearchQuery(search: DealSearchInput): { query: string; 
   const model = clean(search.model);
   const query = clean(search.query);
   const category = clean(search.category);
-  const mustHaveSpecs = clean(search.mustHaveSpecs);
+  const mustHaveSpecs = cleanSpecsForSearch(search.mustHaveSpecs, query);
 
   if (model && brand) return { query: [brand, model, mustHaveSpecs].filter(Boolean).join(" "), confidence: "HIGH" };
   if (model) return { query: [model, mustHaveSpecs].filter(Boolean).join(" "), confidence: "HIGH" };
@@ -129,29 +86,128 @@ export function buildDealSearchQuery(search: DealSearchInput): { query: string; 
 }
 
 function dedupeAndNormalize(listings: ComparableListing[]): ComparableListing[] {
-  const seen = new Set<string>();
   const output: ComparableListing[] = [];
 
   for (const listing of listings) {
     const price = money(listing.price);
     const shippingCost = money(listing.shippingCost);
-    const totalPrice = roundMoney(money(listing.totalPrice) || price + shippingCost);
-    if (!listing.title || totalPrice <= 0) continue;
+    const totalPrice = money(listing.totalPrice) || (price > 0 ? roundMoney(price + shippingCost) : 0);
+    if (!listing.title) continue;
 
-    const key = `${listing.source}|${listing.title}|${totalPrice}|${listing.url || ""}`.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    output.push({ ...listing, price, shippingCost, totalPrice });
+    const key = dedupeKey(listing, totalPrice);
+    const existingIndex = output.findIndex((item) => dedupeKey(item, money(item.totalPrice)) === key);
+    if (existingIndex >= 0) {
+      output[existingIndex] = mergeDuplicate(output[existingIndex], { ...listing, price, shippingCost, totalPrice });
+      continue;
+    }
+    output.push({ ...listing, price: price || null, shippingCost, totalPrice: totalPrice || null });
   }
 
   return output;
+}
+
+function dealToSearch(deal: DealInput): DealSearchInput {
+  return {
+    query: deal.title || deal.category || deal.brand || "",
+    category: deal.category,
+    brand: deal.brand,
+    model: deal.model,
+    maxBudget: deal.userBudget,
+    userPriorities: deal.userPriorities,
+    searchMode: "FAST"
+  };
 }
 
 function clean(value?: string): string {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
+function cleanSpecsForSearch(specs?: string, query = ""): string {
+  const queryHasSize = hasSizeSpec(query);
+  const normalizedQuery = normalizeSearchText(query);
+
+  return parseSpecs(String(specs || ""))
+    .map((spec) => clean(spec))
+    .map((spec) => chooseSearchSpecTerm(spec, normalizedQuery))
+    .filter((spec) => spec && !(queryHasSize && hasSizeSpec(spec)))
+    .join(" ");
+}
+
+function chooseSearchSpecTerm(spec: string, normalizedQuery: string): string {
+  const alternatives = getSearchAlternatives(spec);
+  const matchingAlternative = alternatives.find((alternative) => normalizedQuery.includes(normalizeSearchText(alternative)));
+  if (matchingAlternative) return "";
+  return alternatives[0] || spec;
+}
+
+function getSearchAlternatives(spec: string): string[] {
+  const alternatives = spec
+    .split(/\/|\bor\b/i)
+    .map((part) => clean(part))
+    .filter(Boolean);
+
+  if (alternatives.length <= 1) return [spec];
+
+  const sharedUnit = alternatives
+    .map((part) => part.match(/\b(inch|in|gb|tb|hz|k)\b|"\s*$/i)?.[0]?.trim())
+    .find(Boolean);
+
+  return alternatives.map((part) => {
+    if (!sharedUnit || hasUnit(part)) return part;
+    if (!/\d/.test(part)) return part;
+    return `${part} ${sharedUnit}`;
+  });
+}
+
+function hasSizeSpec(value: string): boolean {
+  return /\b\d+\s?(inch|in|")\b/i.test(value);
+}
+
+function hasUnit(value: string): boolean {
+  return /\b(inch|in|gb|tb|hz|k)\b|"\s*$/i.test(value);
+}
+
+function normalizeSearchText(value: string): string {
+  return clean(value).toLowerCase().replace(/[-_]+/g, " ");
+}
+
 function money(value: unknown): number {
   const parsed = Number(value || 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function dedupeKey(listing: ComparableListing, totalPrice: number): string {
+  const url = clean(listing.url).toLowerCase().replace(/[?#].*$/, "");
+  if (url) return `url|${url}`;
+  const merchant = clean(listing.sellerName || listing.source).toLowerCase();
+  return `${merchant}|${normalizeTitle(listing.title)}|${totalPrice || ""}`;
+}
+
+function mergeDuplicate(existing: ComparableListing, incoming: ComparableListing): ComparableListing {
+  const sources = new Set([existing.source, incoming.source]);
+  const notes = [existing.notes, incoming.notes, `Also found via ${incoming.source}`].filter(Boolean).join(" | ");
+  return {
+    ...existing,
+    ...incoming,
+    source: [...sources].join(" + "),
+    sourceEngine: existing.sourceEngine || incoming.sourceEngine,
+    url: existing.url || incoming.url,
+    imageUrl: existing.imageUrl || incoming.imageUrl,
+    notes
+  };
+}
+
+function normalizeTitle(value: string): string {
+  return clean(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 1)
+    .slice(0, 12)
+    .join(" ");
+}
+
+function confidenceMin(a: Confidence, b: Confidence): Confidence {
+  const order: Confidence[] = ["LOW", "MEDIUM", "HIGH"];
+  return order[Math.min(order.indexOf(a), order.indexOf(b))];
 }

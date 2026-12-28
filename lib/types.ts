@@ -2,6 +2,7 @@ export type DeliveryType = "LOCAL_PICKUP" | "SHIPPED" | "UNKNOWN";
 export type Verdict = "BUY" | "MAYBE" | "SKIP" | "SCAM_RISK";
 export type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
 export type Confidence = "LOW" | "MEDIUM" | "HIGH";
+export type SearchMode = "FAST" | "DEEP" | "MANUAL";
 
 export type DealInput = {
   id?: string;
@@ -28,6 +29,11 @@ export type DealInput = {
 
 export type SourceSelection = {
   manual?: boolean;
+  googleShopping?: boolean;
+  serpApiEbay?: boolean;
+  serpApiWalmart?: boolean;
+  serpApiAmazon?: boolean;
+  serpApiGoogleSearch?: boolean;
   ebay?: boolean;
   serpapi?: boolean;
   retail?: boolean;
@@ -47,6 +53,7 @@ export type DealSearchInput = {
   selectedSources?: SourceSelection;
   location?: string;
   userPriorities?: string;
+  searchMode?: SearchMode;
 };
 
 export type SpecificDealInput = {
@@ -69,15 +76,21 @@ export type SpecificDealInput = {
 
 export type ComparableListing = {
   source: string;
+  sourceEngine?: string;
   title: string;
-  price: number;
-  shippingCost?: number;
-  totalPrice: number;
+  price: number | null;
+  shippingCost?: number | null;
+  totalPrice: number | null;
   condition?: string;
+  sellerName?: string;
   sellerRating?: number;
+  rating?: number;
+  reviewCount?: number;
   url?: string;
   imageUrl?: string;
+  snippet?: string;
   notes?: string;
+  confidence?: Confidence;
 };
 
 export type RankingWeights = {
@@ -113,6 +126,9 @@ export type DealRankingResult = {
 export type SourceStatus = {
   source: string;
   enabled: boolean;
+  searched: boolean;
+  resultsFound: number;
+  usableResults: number;
   message: string;
   usage?: {
     used: number;
@@ -122,12 +138,24 @@ export type SourceStatus = {
   };
 };
 
+export type SearchQuality = {
+  level: Confidence;
+  usableResults: number;
+  strongCandidates: number;
+  reasons: string[];
+  shouldExpandSearch: boolean;
+};
+
 export type SourceSearchResult = {
   listings: ComparableListing[];
   sourceStatuses: SourceStatus[];
   query: string;
   queryConfidence: Confidence;
   warnings: string[];
+  searchMode?: SearchMode;
+  searchQuality?: SearchQuality;
+  estimatedCalls?: number;
+  callsUsed?: number;
 };
 
 export type MarketContext = {

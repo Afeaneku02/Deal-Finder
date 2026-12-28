@@ -33,7 +33,7 @@ export async function POST(request: Request) {
 
     if (process.env.OPENAI_API_KEY) {
       try {
-        review = await reviewDealWithOpenAI(deal, comparableListings, marketContext);
+        review = await reviewDealWithOpenAI(deal, comparableListings, marketContext, body.sourceStatuses || []);
       } catch (error) {
         reviewerStatus = `OpenAI reviewer failed; using rule-based fallback. ${error instanceof Error ? sanitizeOpenAIError(error.message) : ""}`.trim();
         review = reviewDealWithRules(deal, comparableListings, marketContext);

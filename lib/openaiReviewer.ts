@@ -1,4 +1,4 @@
-import type { ComparableListing, DealInput, DealReview, MarketContext } from "@/lib/types";
+import type { ComparableListing, DealInput, DealReview, MarketContext, SourceStatus } from "@/lib/types";
 import { reviewDealWithRules } from "@/lib/ruleBasedReviewer";
 
 const systemPrompt = "You are an expert deal reviewer and marketplace buying advisor. Your job is to decide whether a deal is worth buying, questionable, overpriced, or a scam risk. Be practical, skeptical, and direct. Judge price, condition, seller trust, return policy, warranty, shipping, scam risk, and alternatives. Do not assume live internet access or invent facts. Use only the provided listing details and comparable listings. If information is missing, reduce confidence and list what is missing. Return only valid JSON matching the requested schema.";
@@ -6,7 +6,8 @@ const systemPrompt = "You are an expert deal reviewer and marketplace buying adv
 export async function reviewDealWithOpenAI(
   deal: DealInput,
   comparableListings: ComparableListing[],
-  marketContext: MarketContext
+  marketContext: MarketContext,
+  sourceStatuses: SourceStatus[] = []
 ): Promise<DealReview> {
   if (!process.env.OPENAI_API_KEY) {
     return reviewDealWithRules(deal, comparableListings, marketContext);
@@ -41,7 +42,20 @@ export async function reviewDealWithOpenAI(
             },
             deal,
             comparableListings,
-            marketContext
+            marketContext,
+            sourceContext: {
+              sourcesUsed: sourceStatuses.filter((status) => status.searched).map((status) => ({
+                source: status.source,
+                resultsFound: status.resultsFound,
+                usableResults: status.usableResults,
+                message: status.message
+              })),
+              instructions: [
+                "SerpAPI results are search-result context, not guaranteed final retailer prices.",
+                "Recommend verifying final price, shipping, tax, availability, return policy, and exact model before buying.",
+                "Do not invent current prices, seller policies, or availability."
+              ]
+            }
           })
         }
       ],

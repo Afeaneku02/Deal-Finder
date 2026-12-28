@@ -13,7 +13,8 @@ type SearchRequest = {
 export async function POST(request: Request) {
   try {
     const body = await request.json() as SearchRequest;
-    if (!body.search?.query?.trim() && !body.search?.model?.trim() && !body.deal?.title?.trim() && !body.deal?.model?.trim()) {
+    const manualOnly = body.search?.searchMode === "MANUAL";
+    if (!manualOnly && !body.search?.query?.trim() && !body.search?.model?.trim() && !body.deal?.title?.trim() && !body.deal?.model?.trim()) {
       return NextResponse.json(
         { error: "Add a search request, product title, or model number before searching comparison sources." },
         { status: 400 }

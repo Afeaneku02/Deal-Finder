@@ -14,6 +14,7 @@ import type {
   MarketContext,
   RankedDeal,
   RankingWeights,
+  SearchMode,
   SourceSelection,
   SourceStatus,
   StoredReview
@@ -23,9 +24,14 @@ const historyKey = "deal_reviews";
 
 const defaultSources: Required<SourceSelection> = {
   manual: true,
-  ebay: true,
+  googleShopping: true,
+  serpApiEbay: true,
+  serpApiWalmart: true,
+  serpApiAmazon: false,
+  serpApiGoogleSearch: false,
+  ebay: false,
   serpapi: true,
-  retail: true,
+  retail: false,
   demo: false
 };
 
@@ -41,7 +47,8 @@ const initialSearch: DealSearchInput = {
   conditionPreference: "ANY",
   selectedSources: defaultSources,
   location: "",
-  userPriorities: "cheapest, safest"
+  userPriorities: "cheapest, safest",
+  searchMode: "FAST"
 };
 
 const initialDeal: DealInput = {
@@ -67,6 +74,15 @@ const initialDeal: DealInput = {
 };
 
 type Mode = "find" | "review";
+type SearchMeta = {
+  query?: string;
+  queryConfidence?: string;
+  warnings?: string[];
+  searchMode?: string;
+  estimatedCalls?: number;
+  callsUsed?: number;
+  quality?: string;
+};
 
 type ReviewResponse = {
   review: DealReview;
@@ -89,7 +105,7 @@ export function DealForm() {
   const [loadingReview, setLoadingReview] = useState(false);
   const [error, setError] = useState("");
   const [sourceStatuses, setSourceStatuses] = useState<SourceStatus[]>(initialStatuses);
-  const [lastSearchMeta, setLastSearchMeta] = useState<{ query?: string; queryConfidence?: string; warnings?: string[] }>({});
+  const [lastSearchMeta, setLastSearchMeta] = useState<SearchMeta>({});
   const [maxRankings, setMaxRankings] = useState(5);
   const [rankingWeights, setRankingWeights] = useState<RankingWeights>({
     cheapest: true,
@@ -122,8 +138,8 @@ export function DealForm() {
     }));
   }
 
-  async function findDeals(searchAnyway = false) {
-    if (!search.query.trim() && !search.model?.trim()) {
+  async function findDeals(searchMode: SearchMode = search.searchMode || "FAST", searchAnyway = false) {
+    if (searchMode !== "MANUAL" && !search.query.trim() && !search.model?.trim()) {
       setError("Enter what you want before searching.");
       return;
     }
@@ -132,11 +148,12 @@ export function DealForm() {
     setLoadingSearch(true);
 
     try {
+      const requestSearch = { ...search, searchMode };
       const response = await fetch("/api/sources/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          search,
+          search: requestSearch,
           manualListings: candidateListings,
           sources,
           searchAnyway
@@ -150,7 +167,11 @@ export function DealForm() {
       setLastSearchMeta({
         query: payload.query,
         queryConfidence: payload.queryConfidence,
-        warnings: payload.warnings || []
+        warnings: payload.warnings || [],
+        searchMode: payload.searchMode,
+        estimatedCalls: payload.estimatedCalls,
+        callsUsed: payload.callsUsed,
+        quality: payload.searchQuality?.level
       });
 
       if (payload.listings?.length) {
@@ -175,7 +196,9 @@ export function DealForm() {
         body: JSON.stringify({
           listings,
           maxResults: maxRankings,
-          weights: rankingWeights
+          weights: rankingWeights,
+          mustHaveSpecs: search.mustHaveSpecs || "",
+          niceToHaveSpecs: search.niceToHaveSpecs || ""
         })
       });
       const payload = await response.json();
@@ -236,7 +259,7 @@ export function DealForm() {
       category: search.category || "",
       source: listing.source,
       listingUrl: listing.url || "",
-      askingPrice: listing.price,
+      askingPrice: listing.price || 0,
       shippingCost: listing.shippingCost || 0,
       taxOrFees: 0,
       condition: listing.condition || "Unknown",
@@ -291,8 +314,8 @@ export function DealForm() {
               loadingSearch={loadingSearch}
               updateSearch={updateSearch}
               updateSource={updateSource}
-              onFindDeals={() => findDeals(false)}
-              onSearchAnyway={() => findDeals(true)}
+              onFindDeals={() => findDeals(search.searchMode || "FAST", false)}
+              onDeepSearch={() => findDeals("DEEP", true)}
             />
           ) : (
             <SpecificDealForm
@@ -379,21 +402,35 @@ function FindDealForm({
   updateSearch,
   updateSource,
   onFindDeals,
-  onSearchAnyway
+  onDeepSearch
 }: {
   search: DealSearchInput;
   sources: SourceSelection;
   sourceStatuses: SourceStatus[];
-  lastSearchMeta: { query?: string; queryConfidence?: string; warnings?: string[] };
+  lastSearchMeta: SearchMeta;
   vagueSearch: boolean;
   loadingSearch: boolean;
   updateSearch: <K extends keyof DealSearchInput>(key: K, value: DealSearchInput[K]) => void;
   updateSource: (key: keyof SourceSelection, value: boolean) => void;
   onFindDeals: () => void;
-  onSearchAnyway: () => void;
+  onDeepSearch: () => void;
 }) {
+  const searchMode = search.searchMode || "FAST";
+
   return (
     <>
+      <Field label="Search Mode">
+        <select value={searchMode} onChange={(event) => updateSearch("searchMode", event.target.value as SearchMode)} className={inputClass}>
+          <option value="FAST">Fast Search, recommended</option>
+          <option value="DEEP">Deep Search, uses more searches</option>
+          <option value="MANUAL">Manual Only</option>
+        </select>
+      </Field>
+      <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+        {searchMode === "FAST" ? "Fast Search starts with Google Shopping and only expands if results are weak. Usually 1 SerpAPI call." : null}
+        {searchMode === "DEEP" ? "Deep Search uses more SerpAPI searches, usually 3-5 calls depending on selected sources." : null}
+        {searchMode === "MANUAL" ? "Manual Only does not call SerpAPI and ranks user-entered comps." : null}
+      </div>
       <div className="mt-5 grid gap-4 md:grid-cols-2">
         <Field label="Search request / what you want *">
           <input value={search.query} onChange={(event) => updateSearch("query", event.target.value)} className={inputClass} placeholder="I want a 65 inch TV" />
@@ -438,11 +475,11 @@ function FindDealForm({
       {vagueSearch ? <FollowUpBox /> : null}
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" onClick={onFindDeals} disabled={loadingSearch || !search.query.trim()} className="rounded-md bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60">
-          {loadingSearch ? "Finding..." : "Find Deals"}
+        <button type="button" onClick={onFindDeals} disabled={loadingSearch || (searchMode !== "MANUAL" && !search.query.trim())} className="rounded-md bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60">
+          {loadingSearch ? "Searching..." : "Search Deals"}
         </button>
-        <button type="button" onClick={onSearchAnyway} disabled={loadingSearch || !search.query.trim()} className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60">
-          Search Anyway
+        <button type="button" onClick={onDeepSearch} disabled={loadingSearch || !search.query.trim()} className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60">
+          Deep Search
         </button>
       </div>
     </>
@@ -537,23 +574,32 @@ function SourcePanel({ sources, statuses, updateSource, lastSearchMeta }: {
   sources: SourceSelection;
   statuses: SourceStatus[];
   updateSource: (key: keyof SourceSelection, value: boolean) => void;
-  lastSearchMeta: { query?: string; queryConfidence?: string; warnings?: string[] };
+  lastSearchMeta: SearchMeta;
 }) {
   return (
     <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
       <h2 className="font-semibold text-ink">Sources to search</h2>
-      <div className="mt-3 grid gap-2 text-sm md:grid-cols-5">
+      <div className="mt-3 grid gap-2 text-sm md:grid-cols-3">
         <SourceToggle label="Manual" checked={Boolean(sources.manual)} onChange={(checked) => updateSource("manual", checked)} />
-        <SourceToggle label="SerpAPI" checked={Boolean(sources.serpapi)} onChange={(checked) => updateSource("serpapi", checked)} />
-        <SourceToggle label="eBay" checked={Boolean(sources.ebay)} onChange={(checked) => updateSource("ebay", checked)} />
-        <SourceToggle label="Best Buy placeholder" checked={Boolean(sources.retail)} onChange={(checked) => updateSource("retail", checked)} />
-        <SourceToggle label="Demo/mock" checked={Boolean(sources.demo)} onChange={(checked) => updateSource("demo", checked)} />
+        <SourceToggle label="Google Shopping" checked={sources.googleShopping !== false} onChange={(checked) => updateSource("googleShopping", checked)} />
+        <SourceToggle label="eBay via SerpAPI" checked={sources.serpApiEbay !== false} onChange={(checked) => updateSource("serpApiEbay", checked)} />
+        <SourceToggle label="Walmart via SerpAPI" checked={sources.serpApiWalmart !== false} onChange={(checked) => updateSource("serpApiWalmart", checked)} />
+        <SourceToggle label="Amazon via SerpAPI" checked={Boolean(sources.serpApiAmazon)} onChange={(checked) => updateSource("serpApiAmazon", checked)} />
+        <SourceToggle label="Google Search via SerpAPI" checked={Boolean(sources.serpApiGoogleSearch)} onChange={(checked) => updateSource("serpApiGoogleSearch", checked)} />
       </div>
       <SourceStatuses statuses={statuses} />
       {lastSearchMeta.query ? (
         <div className="mt-3 rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-700">
           Query: <span className="font-semibold">{lastSearchMeta.query}</span>
           <span className="ml-2 rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold">Confidence: {lastSearchMeta.queryConfidence}</span>
+          {lastSearchMeta.searchMode ? <span className="ml-2 rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold">Mode: {lastSearchMeta.searchMode}</span> : null}
+          {lastSearchMeta.quality ? <span className="ml-2 rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold">Quality: {lastSearchMeta.quality}</span> : null}
+          {lastSearchMeta.callsUsed !== undefined ? (
+            <div className="mt-2 text-xs text-muted">
+              SerpAPI calls used: <span className="font-semibold">{lastSearchMeta.callsUsed}</span>
+              {lastSearchMeta.estimatedCalls !== undefined ? ` / estimated max ${lastSearchMeta.estimatedCalls}` : ""}
+            </div>
+          ) : null}
           {lastSearchMeta.warnings?.length ? (
             <ul className="mt-2 list-disc pl-5 text-amber-800">
               {lastSearchMeta.warnings.map((warning) => <li key={warning}>{warning}</li>)}
@@ -643,11 +689,12 @@ function FollowUpBox() {
 }
 
 const initialStatuses: SourceStatus[] = [
-  { source: "manual", enabled: true, message: "Manual comps available" },
-  { source: "serpapi", enabled: false, message: "SerpAPI status appears after Find Deals." },
-  { source: "ebay", enabled: false, message: "eBay search is not configured yet. You can still use manual comps and other search sources." },
-  { source: "retail", enabled: false, message: "Best Buy / retail APIs are placeholders until configured." },
-  { source: "demo", enabled: false, message: "Demo mode off" }
+  { source: "Manual", enabled: true, searched: false, resultsFound: 0, usableResults: 0, message: "Manual comps available" },
+  { source: "Google Shopping", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "SerpAPI status appears after Search Deals." },
+  { source: "eBay via SerpAPI", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "Fast Search uses this only if Google Shopping is weak." },
+  { source: "Walmart via SerpAPI", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "Fast Search uses this only if Google Shopping is weak." },
+  { source: "Amazon via SerpAPI", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "Optional for Deep Search." },
+  { source: "Google Search via SerpAPI", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "Optional context source for Deep Search." }
 ];
 
 const inputClass = "w-full rounded-md border border-slate-300 px-3 py-2 outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-100";
@@ -671,7 +718,8 @@ function SourceStatuses({ statuses }: { statuses: SourceStatus[] }) {
         <div key={`${status.source}-${status.message}`} className="flex items-start justify-between gap-3 rounded-md border border-slate-200 bg-white p-3 text-sm">
           <span className="font-semibold capitalize text-ink">{status.source}</span>
           <span className={status.enabled ? "text-emerald-700" : "text-slate-600"}>
-            {status.enabled ? "active" : "not active"} - {status.message}
+            {status.searched ? "searched" : "not searched"} / {status.enabled ? "active" : "not active"} - {status.message}
+            {status.searched ? ` (${status.resultsFound} found, ${status.usableResults} usable)` : ""}
             {status.usage ? ` (${status.usage.remaining}/${status.usage.limit} remaining)` : ""}
           </span>
         </div>

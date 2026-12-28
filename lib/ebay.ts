@@ -73,7 +73,7 @@ export async function searchEbayListings(query: string, maxPrice?: number, limit
   }
 
   const data = await response.json() as EbaySearchResponse;
-  return (data.itemSummaries || []).map(normalizeEbayListing).filter((item) => item.price > 0);
+  return (data.itemSummaries || []).map(normalizeEbayListing).filter((item) => (item.price || 0) > 0);
 }
 
 function buildFilter(maxPrice?: number): string {
@@ -90,6 +90,7 @@ function normalizeEbayListing(item: EbayItemSummary): ComparableListing {
 
   return {
     source: "eBay",
+    sourceEngine: "direct_ebay",
     title: item.title || "Untitled eBay listing",
     price,
     shippingCost,

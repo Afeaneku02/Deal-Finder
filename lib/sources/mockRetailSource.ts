@@ -6,19 +6,25 @@ export function retailSourceStatus(): SourceStatus {
   return {
     source: "retail",
     enabled: false,
+    searched: false,
+    resultsFound: 0,
+    usableResults: 0,
     message: "Retail APIs are not configured yet; no retail prices were used."
   };
 }
 
 export function demoRetailSourceStatus(selected: boolean): SourceStatus {
   if (!selected) {
-    return { source: "demo", enabled: false, message: "Demo mode off" };
+    return { source: "demo", enabled: false, searched: false, resultsFound: 0, usableResults: 0, message: "Demo mode off" };
   }
 
   if (!demoRetailEnabled) {
     return {
       source: "demo",
       enabled: false,
+      searched: false,
+      resultsFound: 0,
+      usableResults: 0,
       message: "Demo source selected but MOCK_RETAIL_DEMO is not true."
     };
   }
@@ -26,6 +32,9 @@ export function demoRetailSourceStatus(selected: boolean): SourceStatus {
   return {
     source: "demo",
     enabled: true,
+    searched: false,
+    resultsFound: 0,
+    usableResults: 0,
     message: "Demo retail source enabled; sample data is clearly marked and not current market data."
   };
 }

@@ -1,24 +1,29 @@
 import { calculateMedian, roundMoney } from "@/lib/dealMath";
+import { matchSpecs, explainSpecMatch } from "@/lib/specMatcher";
 import type { ComparableListing, DealRankingResult, RankedDeal, RankingWeights, RiskLevel } from "@/lib/types";
 
 export function rankDeals({
   listings,
   maxResults = 10,
-  weights = {}
+  weights = {},
+  mustHaveSpecs = "",
+  niceToHaveSpecs = ""
 }: {
   listings: ComparableListing[];
   maxResults?: number;
   weights?: RankingWeights;
+  mustHaveSpecs?: string;
+  niceToHaveSpecs?: string;
 }): DealRankingResult {
   const candidates = normalizeCandidates(listings);
-  const medianPrice = calculateMedian(candidates.map((listing) => listing.totalPrice));
+  const medianPrice = calculateMedian(candidates.map((listing) => money(listing.totalPrice)));
   const rankedDeals = candidates
-    .map((listing) => scoreListing(listing, medianPrice, weights))
+    .map((listing) => scoreListing(listing, medianPrice, weights, mustHaveSpecs, niceToHaveSpecs))
     .sort((a, b) => b.score - a.score)
     .map((deal, index) => ({ ...deal, rank: index + 1 }))
     .slice(0, clamp(Math.round(maxResults), 1, 10));
 
-  const cheapest = [...rankedDeals].sort((a, b) => a.listing.totalPrice - b.listing.totalPrice)[0];
+  const cheapest = [...rankedDeals].sort((a, b) => money(a.listing.totalPrice) - money(b.listing.totalPrice))[0];
   const safest = [...rankedDeals].sort((a, b) => riskSortValue(a.riskLevel) - riskSortValue(b.riskLevel) || b.score - a.score)[0];
 
   return {
@@ -33,14 +38,47 @@ export function rankDeals({
   };
 }
 
-function scoreListing(listing: ComparableListing, medianPrice: number | undefined, weights: RankingWeights): RankedDeal {
+function scoreListing(
+  listing: ComparableListing,
+  medianPrice: number | undefined,
+  weights: RankingWeights,
+  mustHaveSpecs: string = "",
+  niceToHaveSpecs: string = ""
+): RankedDeal {
   let score = 50;
   const reasons: string[] = [];
   const warnings: string[] = [];
   const badges: string[] = [];
   const condition = `${listing.condition || ""} ${listing.notes || ""}`.toLowerCase();
   const source = listing.source.toLowerCase();
-  const priceVsMedian = medianPrice ? Math.round(((listing.totalPrice - medianPrice) / medianPrice) * 100) : undefined;
+  const listingTotal = money(listing.totalPrice);
+  const priceVsMedian = medianPrice ? Math.round(((listingTotal - medianPrice) / medianPrice) * 100) : undefined;
+
+  // Check spec matching early: confirmed conflicts are severe, unknown specs lower confidence.
+  const specMatch = matchSpecs(listing.title, listing.notes, mustHaveSpecs, niceToHaveSpecs);
+  const specExplanations = explainSpecMatch(specMatch);
+
+  if (specMatch.missingMustHaves.length > 0 || specMatch.unknownMustHaves.length > 0) {
+    score -= specMatch.penaltyPoints;
+    warnings.push(
+      ...specExplanations.filter((explanation) =>
+        explanation.includes("Conflicting") || explanation.includes("not shown")
+      )
+    );
+  }
+
+  // Apply bonus for matched must-haves (gives confidence)
+  if (specMatch.matchedMustHaves.length > 0) {
+    score += 12;
+    reasons.push(...specExplanations.filter(e => e.includes("Has required")));
+  }
+
+  // Apply bonus for nice-to-haves
+  if (specMatch.matchedNiceToHaves.length > 0) {
+    score += specMatch.bonusPoints;
+    badges.push("Matches extra specs");
+    reasons.push(...specExplanations.filter(e => e.includes("Bonus")));
+  }
 
   if (priceVsMedian !== undefined) {
     if (priceVsMedian <= -20) {
@@ -88,10 +126,11 @@ function scoreListing(listing: ComparableListing, medianPrice: number | undefine
     warnings.push("Local marketplace deal needs in-person testing and no deposit.");
   }
 
-  if ((listing.sellerRating || 0) >= 98) {
+  const sellerRating = sellerRatingPercent(listing.sellerRating);
+  if ((sellerRating || 0) >= 98) {
     score += weights.safest ? 10 : 6;
     reasons.push("Seller rating is strong.");
-  } else if (listing.sellerRating !== undefined && listing.sellerRating < 95) {
+  } else if (sellerRating !== undefined && sellerRating < 95) {
     score -= 14;
     warnings.push("Seller rating is below 95%.");
   }
@@ -173,6 +212,12 @@ function riskSortValue(riskLevel: RiskLevel): number {
 function money(value: unknown): number {
   const parsed = Number(value || 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function sellerRatingPercent(value: unknown): number | undefined {
+  const rating = Number(value);
+  if (!Number.isFinite(rating) || rating <= 0 || rating <= 5) return undefined;
+  return rating;
 }
 
 function clamp(value: number, min: number, max: number): number {

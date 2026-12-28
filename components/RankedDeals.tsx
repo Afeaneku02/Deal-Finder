@@ -149,6 +149,6 @@ function riskClass(risk: string): string {
   return "bg-red-100 text-red-800";
 }
 
-function money(value: number) {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
+function money(value: number | null) {
+  return value ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value) : "Price N/A";
 }

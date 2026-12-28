@@ -6,6 +6,9 @@ export function ebaySourceStatus(): SourceStatus {
     return {
       source: "ebay",
       enabled: false,
+      searched: false,
+      resultsFound: 0,
+      usableResults: 0,
       message: "eBay search is not configured yet. You can still use manual comps and other search sources."
     };
   }
@@ -13,6 +16,9 @@ export function ebaySourceStatus(): SourceStatus {
   return {
     source: "ebay",
     enabled: true,
+    searched: false,
+    resultsFound: 0,
+    usableResults: 0,
     message: "eBay Browse API configured"
   };
 }

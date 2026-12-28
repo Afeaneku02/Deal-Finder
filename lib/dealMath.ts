@@ -24,7 +24,7 @@ export function calculatePercentVsMedian(dealTotal: number, median?: number): nu
 export function calculateMarketContext(deal: DealInput, comparableListings: ComparableListing[]): MarketContext {
   const totalDealPrice = calculateTotalPrice(deal);
   const totals = comparableListings
-    .map((listing) => listing.totalPrice || listing.price + (listing.shippingCost || 0))
+    .map((listing) => listing.totalPrice || (listing.price || 0) + (listing.shippingCost || 0))
     .filter((price) => Number.isFinite(price) && price > 0);
   const medianComparablePrice = calculateMedian(totals);
 

@@ -6,6 +6,8 @@ type RankRequest = {
   listings?: ComparableListing[];
   maxResults?: number;
   weights?: RankingWeights;
+  mustHaveSpecs?: string;
+  niceToHaveSpecs?: string;
 };
 
 export async function POST(request: Request) {
@@ -14,7 +16,9 @@ export async function POST(request: Request) {
     const result = rankDeals({
       listings: body.listings || [],
       maxResults: body.maxResults || 10,
-      weights: body.weights || {}
+      weights: body.weights || {},
+      mustHaveSpecs: body.mustHaveSpecs || "",
+      niceToHaveSpecs: body.niceToHaveSpecs || ""
     });
 
     return NextResponse.json(result);
